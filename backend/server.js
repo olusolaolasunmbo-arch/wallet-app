@@ -1,12 +1,24 @@
+require('dotenv').config();
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const Database = require('better-sqlite3');
+const { rateLimit } = require('express-rate-limit');
 
 const app = express();
 app.use(express.json());
 
-const JWT_SECRET = 'change-this-later';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  console.error('Missing JWT_SECRET in .env file');
+  process.exit(1);
+}
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  message: { error: 'Too many attempts, try again in 15 minutes' },
+});
 const db = new Database('wallet.db');
 
 db.exec(`
@@ -35,7 +47,7 @@ app.get('/', (req, res) => {
   res.json({ message: 'Wallet API is running' });
 });
 
-app.post('/signup', async (req, res) => {
+app.post('/signup', authLimiter, async (req, res) => {
   const { name, email, password } = req.body;
 
   if (!name || !email || !password) {
