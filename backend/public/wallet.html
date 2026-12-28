@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Wallet</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f0f4f8; margin: 0; padding: 20px 16px; display: flex; justify-content: center; }
+    .wrap { width: 100%; max-width: 420px; }
+    .card { background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.1); margin-bottom: 16px; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .balance { font-size: 34px; font-weight: bold; color: #0a7d4f; margin: 4px 0 12px; }
+    h2 { margin: 0 0 12px; font-size: 18px; }
+    input { width: 100%; padding: 12px; margin: 6px 0; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 16px; }
+    button { padding: 12px 16px; background: #0a7d4f; color: #fff; border: 0; border-radius: 8px; font-size: 16px; cursor: pointer; }
+    button.full { width: 100%; margin-top: 6px; }
+    button.light { background: #e5e9ee; color: #333; padding: 8px 12px; font-size: 14px; }
+    .tx { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #eee; font-size: 15px; }
+    .tx small { color: #777; display: block; }
+    .credit { color: #0a7d4f; }
+    .debit { color: #c0392b; }
+    #msg { text-align: center; min-height: 20px; margin-bottom: 8px; }
+    .error { color: #c0392b; }
+    .ok { color: #0a7d4f; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="top">
+        <span id="hello">Hello</span>
+        <button class="light" id="logout">Log out</button>
+      </div>
+      <div>Balance</div>
+      <div class="balance" id="balance">...</div>
+      <button class="full" id="fund">Add ₦1,000 test money</button>
+    </div>
+
+    <div id="msg"></div>
+
+    <div class="card">
+      <h2>Send money</h2>
+      <input id="toEmail" type="email" placeholder="Recipient email">
+      <input id="amount" type="number" min="1" placeholder="Amount">
+      <button class="full" id="send">Send</button>
+    </div>
+
+    <div class="card">
+      <h2>History</h2>
+      <div id="history">Loading...</div>
+    </div>
+  </div>
+
+  <script>
+    const token = localStorage.getItem('token');
+    if (!token) window.location.href = '/';
+
+    const msgEl = document.getElementById('msg');
+    function setMsg(text, ok) {
+      msgEl.textContent = text;
+      msgEl.className = ok ? 'ok' : 'error';
+    }
+    function money(n) {
+      return '₦' + Number(n).toLocaleString('en-NG');
+    }
+
+    async function api(path, method, body) {
+      const res = await fetch(path, {
+        method: method || 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (res.status === 401) {
+        localStorage.removeItem('token');
+        window.location.href = '/';
+        return { ok: false, data: {} };
+      }
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    }
+
+    async function load() {
+      const w = await api('/wallet');
+      if (w.ok) {
+        document.getElementById('hello').textContent = 'Hello, ' + w.data.name;
+        document.getElementById('balance').textContent = money(w.data.balance);
+      }
+
+      const t = await api('/transactions');
+      const box = document.getElementById('history');
+      if (!t.ok || t.data.length === 0) {
+        box.textContent = 'No transactions yet';
+        return;
+      }
+      box.innerHTML = '';
+      t.data.forEach((x) => {
+        const row = document.createElement('div');
+        row.className = 'tx';
+
+        const left = document.createElement('div');
+        left.textContent = x.note;
+        const small = document.createElement('small');
+        small.textContent = new Date(x.date).toLocaleString();
+        left.appendChild(small);
+
+        const right = document.createElement('div');
+        right.className = x.type === 'credit' ? 'credit' : 'debit';
+        right.textContent = (x.type === 'credit' ? '+' : '-') + money(x.amount);
+
+        row.appendChild(left);
+        row.appendChild(right);
+        box.appendChild(row);
+      });
+    }
+
+    document.getElementById('fund').onclick = async () => {
+      const r = await api('/fund', 'POST', { amount: 1000 });
+      if (!r.ok) return setMsg(r.data.error || 'Could not add money', false);
+      setMsg('Test money added', true);
+      load();
+    };
+
+    document.getElementById('send').onclick = async () => {
+      const toEmail = document.getElementById('toEmail').value.trim();
+      const amount = Number(document.getElementById('amount').value);
+      const r = await api('/transfer', 'POST', { toEmail, amount });
+      if (!r.ok) return setMsg(r.data.error || 'Transfer failed', false);
+      setMsg(r.data.message, true);
+      document.getElementById('toEmail').value = '';
+      document.getElementById('amount').value = '';
+      load();
+    };
+
+    document.getElementById('logout').onclick = () => {
+      localStorage.removeItem('token');
+      window.location.href = '/';
+    };
+
+    load();
+  </script>
+</body>
+</html>

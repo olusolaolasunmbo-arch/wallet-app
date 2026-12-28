@@ -7,6 +7,7 @@ const { rateLimit } = require('express-rate-limit');
 
 const app = express();
 app.use(express.json());
+app.use(express.static(__dirname + '/public'));
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
