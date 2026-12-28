@@ -1,0 +1,157 @@
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const Database = require('better-sqlite3');
+
+const app = express();
+app.use(express.json());
+
+const JWT_SECRET = 'change-this-later';
+const db = new Database('wallet.db');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    balance REAL NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    amount REAL NOT NULL,
+    note TEXT,
+    date TEXT NOT NULL
+  );
+`);
+
+const addTransaction = db.prepare(
+  'INSERT INTO transactions (user_id, type, amount, note, date) VALUES (?, ?, ?, ?, ?)'
+);
+
+app.get('/', (req, res) => {
+  res.json({ message: 'Wallet API is running' });
+});
+
+app.post('/signup', async (req, res) => {
+  const { name, email, password } = req.body;
+
+  if (!name || !email || !password) {
+    return res.status(400).json({ error: 'All fields are required' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (existing) {
+    return res.status(409).json({ error: 'Email already registered' });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 10);
+  const result = db
+    .prepare('INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)')
+    .run(name, email, passwordHash);
+
+  res.status(201).json({
+    message: 'Account created',
+    user: { id: Number(result.lastInsertRowid), name, email, balance: 0 },
+  });
+});
+
+app.post('/login', async (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password) {
+    return res.status(400).json({ error: 'Email and password are required' });
+  }
+
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+    return res.status(401).json({ error: 'Invalid email or password' });
+  }
+
+  const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: '1h' });
+  res.json({ message: 'Login successful', token });
+});
+
+function requireAuth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.replace('Bearer ', '');
+
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    req.user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.id);
+    if (!req.user) return res.status(401).json({ error: 'User not found' });
+    next();
+  } catch (err) {
+    res.status(401).json({ error: 'Please log in first' });
+  }
+}
+
+app.get('/wallet', requireAuth, (req, res) => {
+  res.json({ name: req.user.name, balance: req.user.balance });
+});
+
+// Test-only: adds fake money so you can see the balance change
+app.post('/fund', requireAuth, (req, res) => {
+  const amount = Number(req.body.amount);
+  if (!amount || amount <= 0) {
+    return res.status(400).json({ error: 'Enter a valid amount' });
+  }
+
+  const fund = db.transaction(() => {
+    db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(amount, req.user.id);
+    addTransaction.run(req.user.id, 'credit', amount, 'Wallet funded', new Date().toISOString());
+  });
+  fund();
+
+  const updated = db.prepare('SELECT balance FROM users WHERE id = ?').get(req.user.id);
+  res.json({ message: 'Wallet funded', balance: updated.balance });
+});
+
+app.post('/transfer', requireAuth, (req, res) => {
+  const { toEmail } = req.body;
+  const amount = Number(req.body.amount);
+
+  if (!toEmail || !amount || amount <= 0) {
+    return res.status(400).json({ error: 'Enter a recipient and a valid amount' });
+  }
+
+  const recipient = db.prepare('SELECT * FROM users WHERE email = ?').get(toEmail);
+  if (!recipient) {
+    return res.status(404).json({ error: 'Recipient not found' });
+  }
+  if (recipient.id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot send money to yourself' });
+  }
+
+  const sender = db.prepare('SELECT balance FROM users WHERE id = ?').get(req.user.id);
+  if (sender.balance < amount) {
+    return res.status(400).json({ error: 'Insufficient balance' });
+  }
+
+  const now = new Date().toISOString();
+  const transfer = db.transaction(() => {
+    db.prepare('UPDATE users SET balance = balance - ? WHERE id = ?').run(amount, req.user.id);
+    db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(amount, recipient.id);
+    addTransaction.run(req.user.id, 'debit', amount, `Sent to ${recipient.name}`, now);
+    addTransaction.run(recipient.id, 'credit', amount, `Received from ${req.user.name}`, now);
+  });
+  transfer();
+
+  const updated = db.prepare('SELECT balance FROM users WHERE id = ?').get(req.user.id);
+  res.json({ message: `Sent ${amount} to ${recipient.name}`, balance: updated.balance });
+});
+
+app.get('/transactions', requireAuth, (req, res) => {
+  const rows = db
+    .prepare('SELECT type, amount, note, date FROM transactions WHERE user_id = ? ORDER BY id DESC')
+    .all(req.user.id);
+  res.json(rows);
+});
+
+app.listen(3000, () => {
+  console.log('Server running on http://localhost:3000');
+});
