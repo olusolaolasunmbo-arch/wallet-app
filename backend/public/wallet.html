@@ -112,13 +112,11 @@
         box.appendChild(row);
       });
     }
-
-    document.getElementById('fund').onclick = async () => {
-      const r = await api('/fund', 'POST', { amount: 1000 });
-      if (!r.ok) return setMsg(r.data.error || 'Could not add money', false);
-      setMsg('Test money added', true);
-      load();
-    };
+document.getElementById('fund').onclick = async () => {
+  const r = await api('/paystack/initialize', 'POST', { amount: 1000 });
+  if (!r.ok) return setMsg(r.data.error || 'Could not start payment', false);
+  window.location.href = r.data.url;
+};
 
     document.getElementById('send').onclick = async () => {
       const toEmail = document.getElementById('toEmail').value.trim();
@@ -135,7 +133,14 @@
       localStorage.removeItem('token');
       window.location.href = '/';
     };
-
+const reference = new URLSearchParams(window.location.search).get('reference');
+if (reference) {
+  api('/paystack/verify/' + encodeURIComponent(reference)).then((r) => {
+    setMsg(r.ok ? r.data.message : r.data.error || 'Verification failed', r.ok);
+    window.history.replaceState({}, '', '/wallet.html');
+    load();
+  });
+}
     load();
   </script>
 </body>

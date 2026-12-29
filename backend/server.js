@@ -43,6 +43,22 @@ db.exec(`
 const addTransaction = db.prepare(
   'INSERT INTO transactions (user_id, type, amount, note, date) VALUES (?, ?, ?, ?, ?)'
 );
+db.exec(`
+  CREATE TABLE IF NOT EXISTS payments (
+    reference TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+  );
+`);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS payments (
+    reference TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+  );
+`);
 
 app.get('/', (req, res) => {
   res.json({ message: 'Wallet API is running' });
@@ -107,22 +123,6 @@ app.get('/wallet', requireAuth, (req, res) => {
   res.json({ name: req.user.name, balance: req.user.balance });
 });
 
-// Test-only: adds fake money so you can see the balance change
-app.post('/fund', requireAuth, (req, res) => {
-  const amount = Number(req.body.amount);
-  if (!amount || amount <= 0) {
-    return res.status(400).json({ error: 'Enter a valid amount' });
-  }
-
-  const fund = db.transaction(() => {
-    db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(amount, req.user.id);
-    addTransaction.run(req.user.id, 'credit', amount, 'Wallet funded', new Date().toISOString());
-  });
-  fund();
-
-  const updated = db.prepare('SELECT balance FROM users WHERE id = ?').get(req.user.id);
-  res.json({ message: 'Wallet funded', balance: updated.balance });
-});
 
 app.post('/transfer', requireAuth, (req, res) => {
   const { toEmail } = req.body;
@@ -163,6 +163,82 @@ app.get('/transactions', requireAuth, (req, res) => {
     .prepare('SELECT type, amount, note, date FROM transactions WHERE user_id = ? ORDER BY id DESC')
     .all(req.user.id);
   res.json(rows);
+});
+const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY;
+
+app.post('/paystack/initialize', requireAuth, async (req, res) => {
+  if (!PAYSTACK_SECRET_KEY) {
+    return res.status(500).json({ error: 'Payments are not set up' });
+  }
+  const amount = Number(req.body.amount);
+  if (!amount || amount < 100 || amount > 100000) {
+    return res.status(400).json({ error: 'Enter an amount from 100 to 100,000' });
+  }
+
+  try {
+    const response = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: req.user.email,
+        amount: Math.round(amount * 100),
+        callback_url: 'http://localhost:3000/wallet.html',
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.status) {
+      return res.status(502).json({ error: result.message || 'Could not start payment' });
+    }
+
+    db.prepare('INSERT INTO payments (reference, user_id, amount) VALUES (?, ?, ?)').run(
+      result.data.reference,
+      req.user.id,
+      amount
+    );
+    res.json({ url: result.data.authorization_url });
+  } catch (err) {
+    res.status(502).json({ error: 'Could not reach Paystack' });
+  }
+});
+
+app.get('/paystack/verify/:reference', requireAuth, async (req, res) => {
+  const payment = db
+    .prepare('SELECT * FROM payments WHERE reference = ? AND user_id = ?')
+    .get(req.params.reference, req.user.id);
+  if (!payment) return res.status(404).json({ error: 'Payment not found' });
+  if (payment.status === 'credited') {
+    return res.json({ message: 'Payment already added to your wallet' });
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(payment.reference)}`,
+      { headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}` } }
+    );
+    const result = await response.json();
+    const data = result.data;
+
+    if (!response.ok || !data || data.status !== 'success' || data.amount !== Math.round(payment.amount * 100)) {
+      return res.status(400).json({ error: 'Payment was not successful' });
+    }
+
+    const credit = db.transaction(() => {
+      const claimed = db
+        .prepare("UPDATE payments SET status = 'credited' WHERE reference = ? AND status = 'pending'")
+        .run(payment.reference);
+      if (claimed.changes === 0) return;
+      db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(payment.amount, req.user.id);
+      addTransaction.run(req.user.id, 'credit', payment.amount, 'Card payment (Paystack test)', new Date().toISOString());
+    });
+    credit();
+
+    res.json({ message: 'Payment successful, wallet funded' });
+  } catch (err) {
+    res.status(502).json({ error: 'Could not verify payment' });
+  }
 });
 
 app.listen(3000, () => {

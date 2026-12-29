@@ -11,6 +11,7 @@ A simple digital wallet, in the style of Opay or Kuda, built to learn backend an
 - SQLite database, so data is saved between restarts
 - Rate limiting on sign-up and login
 - Simple web interface (HTML, CSS, JavaScript)
+- Add money through Paystack checkout in test mode (payments verified on the server before the wallet is credited)
 
 ## Tech stack
 
@@ -20,7 +21,7 @@ Node.js, Express, SQLite (better-sqlite3), bcryptjs, jsonwebtoken, express-rate-
 
 1. `cd backend`
 2. `npm install`
-3. Create a file named `.env` in the `backend` folder containing `JWT_SECRET=` followed by any long random string
+3. Create a file named `.env` in the `backend` folder with two lines: `JWT_SECRET=` followed by any long random string, and `PAYSTACK_SECRET_KEY=` followed by your Paystack test secret key
 4. `node server.js`
 5. Open http://localhost:3000
 
