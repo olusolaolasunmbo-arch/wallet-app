@@ -15,7 +15,7 @@ A simple digital wallet, in the style of Opay or Kuda, built to learn backend an
 
 ## Tech stack
 
-Node.js, Express, SQLite (better-sqlite3), bcryptjs, jsonwebtoken, express-rate-limit
+Node.js, Express, SQLite (better-sqlite3), bcryptjs, jsonwebtoken, express-rate-limit, Paystack (test mode)
 
 ## Run it locally
 
